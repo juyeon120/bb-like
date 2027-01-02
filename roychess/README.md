@@ -26,12 +26,18 @@ npm run dev
 | 칸 더블클릭 | 그 칸으로 둔다 |
 | 판 바깥을 끌기 (핸드폰은 두 손가락) | 시점을 돌린다 |
 
+## 결말 미리보기
+
+`npm run dev`로 띄운 상태에서 주소 뒤에 붙인다. 두던 판은 그대로 남는다.
+
+`?ending=victory`, `?ending=defeat`, `?ending=draw`
+
 ## 구조
 
 | 파일 | 하는 일 |
 | --- | --- |
 | `src/main.js` | 대국 진행, 클릭, 버튼, 저장 |
-| `src/scene.js` | 3D 판과 말, 애니메이션, 시점 |
+| `src/scene.js` | 3D 판과 말, 시작 화면, 애니메이션, 시점 |
 | `src/levels.js` | 상대 실력 1~8단계, 힌트 후보 고르기 |
 | `src/engine.js` | 체스 엔진과 주고받기 |
 | `public/engine` | Stockfish 19 (GPL-3.0, `Copying.txt`) |

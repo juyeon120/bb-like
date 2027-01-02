@@ -37,3 +37,23 @@ export function knock(strength = 1) {
   src.connect(filter).connect(out);
   src.start(t);
 }
+
+// 시작할 때 한 번 울리는 낮고 긴 소리
+export function swell() {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const out = ctx.createGain();
+  out.gain.value = 0.3;
+  out.connect(ctx.destination);
+  for (const [freq, gain, decay] of [[55, 0.8, 3.2], [82.4, 0.4, 2.8], [110, 0.35, 2.2], [164.8, 0.12, 1.6], [220, 0.06, 1.1]]) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    osc.connect(g).connect(out);
+    osc.start(t);
+    osc.stop(t + decay);
+  }
+}

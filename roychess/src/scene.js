@@ -63,6 +63,17 @@ export async function createScene(canvas) {
   sun.shadow.normalBias = 0.02;
   scene.add(sun);
 
+  // 시작 화면에서만 켜는 역광. 상대 진영 뒤에서 비춰 말의 윤곽을 살린다
+  const rim = new THREE.SpotLight('#ffc98f', 0, 0, 0.5, 0.7, 0);
+  rim.castShadow = true;
+  rim.shadow.mapSize.set(4096, 4096);
+  rim.shadow.camera.near = 3;
+  rim.shadow.camera.far = 30;
+  rim.shadow.radius = 1.6;
+  rim.shadow.normalBias = 0.02;
+  scene.add(rim, rim.target);
+  scene.fog = new THREE.FogExp2('#150d09', 0);
+
   // ---------- 탁자 ----------
   for (const t of [tableMap, tableRough]) t.repeat.set(5, 5);
   const table = new THREE.Mesh(
@@ -223,7 +234,7 @@ export async function createScene(canvas) {
       map: blobMap, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4,
     }));
     blob.scale.setScalar(radius * 2.9);
-    const piece = { type, color, mesh, blob, place: null, anim: null };
+    const piece = { type, color, mesh, blob, upright: mesh.quaternion.clone(), place: null, anim: null };
     mesh.userData.piece = piece;
     scene.add(mesh, blob);
     pieces.add(piece);
@@ -244,7 +255,12 @@ export async function createScene(canvas) {
     piece.blob.material.opacity = Math.max(0, 1 - (y - floor) * 2.2);
   }
 
+  let portrait = false;
+  let human = 'w';
+
   // ---------- 필요할 때만 그리기 ----------
+  sun.shadow.autoUpdate = rim.shadow.autoUpdate = false;
+  let shadowsDirty = true;
   let queued = false;
   const ticking = new Set();
   function invalidate() {
@@ -255,6 +271,12 @@ export async function createScene(canvas) {
   function frame(now) {
     queued = false;
     for (const tick of [...ticking]) if (tick(now)) ticking.delete(tick);
+    // 그림자는 말이 움직이거나 바뀐 프레임에만 다시 그린다
+    if (shadowsDirty || [...pieces].some((p) => p.anim)) {
+      sun.shadow.needsUpdate = true;
+      if (title) rim.shadow.needsUpdate = true;
+      shadowsDirty = false;
+    }
     for (const p of pieces) settleBlob(p);
     renderer.render(scene, camera);
     if (ticking.size) invalidate();
@@ -276,8 +298,6 @@ export async function createScene(canvas) {
   }
 
   // ---------- 말 옮기기 ----------
-  let portrait = false;
-  let human = 'w';
   // 잡힌 말은 판 옆 탁자에 늘어놓는다. 내가 잡은 말은 내 쪽, 상대가 잡은 말은 상대 쪽.
   function placeToPosition(place) {
     if (!place.startsWith('tray')) {
@@ -309,6 +329,7 @@ export async function createScene(canvas) {
       piece.mesh.position.y += Math.sin(Math.PI * e) * lift;
       if (t === 1) {
         piece.anim = null;
+        shadowsDirty = true;
         if (sound && from.distanceTo(target) > 0.05) knock(piece.type === 'p' ? 0.8 : 1);
       }
     }, delay);
@@ -349,6 +370,7 @@ export async function createScene(canvas) {
     }
     for (const p of free) removePiece(p);
 
+    shadowsDirty = true;
     const capture = moves.some(([p, t]) => t.place.startsWith('tray') && p.place !== t.place);
     const running = [];
     for (const [piece, t] of moves) {
@@ -356,6 +378,7 @@ export async function createScene(canvas) {
       const goal = placeToPosition(t.place);
       const moved = piece.mesh.position.distanceTo(goal) > 0.001;
       piece.place = t.place;
+      piece.mesh.quaternion.copy(piece.upright);
       if (instant) {
         piece.anim = null;
         piece.mesh.position.copy(goal);
@@ -374,6 +397,35 @@ export async function createScene(canvas) {
     const [x, z] = squareToXZ(sq);
     travel(p, new THREE.Vector3(x, up ? 0.16 : 0, z), { quick: true, sound: !up });
   }
+  // 진 쪽 킹을 옆으로 쓰러뜨린다. 되도록 빈 칸 쪽으로 넘긴다
+  function topple(sq) {
+    const king = at(sq);
+    if (!king) return Promise.resolve();
+    const [x, z] = squareToXZ(sq);
+    // 누우면 두 칸 가까이 차지하므로 바로 옆과 그다음 칸을 본다
+    const crowd = ([dx, dz]) => [1, 2].reduce((sum, n) => {
+      const next = xzToSquare(x + dx * n, z + dz * n);
+      return sum + (next ? Boolean(at(next)) : n === 1) * (n === 1 ? 2 : 1);
+    }, 0);
+    const [dx, dz] = [[1, 0], [-1, 0], [0, 1], [0, -1]].sort((a, b) => crowd(a) - crowd(b))[0];
+    const axis = new THREE.Vector3(dz, 0, -dx);
+    const turn = new THREE.Quaternion();
+    const token = (king.anim = {});
+    const radius = 0.36;
+    return animate(900, (t) => {
+      if (king.anim !== token) return;
+      // 처음엔 천천히 기울다가 점점 빨리 넘어가고, 닿은 뒤 한 번 살짝 튄다
+      const fall = t < 0.72 ? (t / 0.72) ** 2.6 : 1 - Math.sin(((t - 0.72) / 0.28) * Math.PI) * 0.05;
+      const angle = (Math.PI / 2) * 0.97 * fall;
+      king.mesh.quaternion.copy(king.upright).premultiply(turn.setFromAxisAngle(axis, angle));
+      // 바닥 모서리를 축으로 돈다
+      const slide = radius * (1 - Math.cos(angle));
+      king.mesh.position.set(x + dx * slide, radius * Math.sin(angle), z + dz * slide);
+      if (t >= 0.72 && !token.hit) { token.hit = true; knock(1.3); }
+      if (t === 1) { king.anim = null; shadowsDirty = true; }
+    }, 250);
+  }
+
   // 승격할 말을 고르는 동안 폰을 마지막 칸에 세워 둔다
   function standOn(from, to) {
     const [x, z] = squareToXZ(to);
@@ -447,6 +499,7 @@ export async function createScene(canvas) {
 
   // ---------- 시점 ----------
   const controls = new OrbitControls(camera, canvas);
+  controls.enabled = false;
   controls.enablePan = false;
   controls.maxPolarAngle = 1.25;
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
@@ -455,6 +508,7 @@ export async function createScene(canvas) {
 
   let overhead = false;
   let insets = { right: 0, bottom: 0 };
+  const seat = { position: new THREE.Vector3(), target: new THREE.Vector3() };
   function fit() {
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
@@ -497,18 +551,120 @@ export async function createScene(canvas) {
       const perPixel = (2 * dist * Math.tan((camera.fov * Math.PI) / 360)) / h;
       target.z += (((y0 + y1) / 2 - innerH / 2) * perPixel * side) / Math.max(0.5, Math.cos(polar)) * 0.8;
     }
-    controls.target.copy(target);
+    seat.position.copy(camera.position);
+    seat.target.copy(target);
     controls.minDistance = dist * 0.45;
     controls.maxDistance = dist * 1.5;
-    controls.update();
+    if (!title) {
+      controls.target.copy(target);
+      controls.update();
+    }
     invalidate();
   }
+
+  // ---------- 시작 화면 ----------
+  // 낮은 눈높이에서 상대 킹을 마주 보다가, 시작하면 불이 켜지며 내 자리로 올라온다
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let title = true;
+  const DUST = 140;
+  const dustSeed = Float32Array.from({ length: DUST * 4 }, () => Math.random());
+  const dustGeo = new THREE.BufferGeometry();
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(DUST * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const dustCanvas = document.createElement('canvas');
+  dustCanvas.width = dustCanvas.height = 32;
+  {
+    const g = dustCanvas.getContext('2d');
+    const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    grad.addColorStop(0, '#fff');
+    grad.addColorStop(1, '#000');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 32, 32);
+  }
+  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+    color: '#ffcf9a', size: 0.035, map: new THREE.CanvasTexture(dustCanvas), transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+  }));
+  dust.frustumCulled = false;
+  scene.add(dust);
+
+  const NIGHT = new THREE.Color('#040201');
+  const ROOM = new THREE.Color('#150d09');
+  const backdrop = scene.background;
+  scene.fog.color = backdrop; // 안개와 배경이 늘 같은 색이어야 탁자 끝이 티 나지 않는다
+
+  const smooth = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  let leaving = null; // { start, resolve }
+  const shotPos = new THREE.Vector3();
+  const shotTarget = new THREE.Vector3();
+  const offset = new THREE.Vector3();
+  const [sA, sB] = [new THREE.Spherical(), new THREE.Spherical()];
+
+  function titleTick(now) {
+    const side = human === 'w' ? 1 : -1;
+    const t = calm ? 0 : now / 1000;
+    let k = 0;
+    if (leaving) {
+      leaving.start ??= now;
+      k = calm ? 1 : Math.min(1, (now - leaving.start) / 3000);
+    }
+    const e = smooth(k);
+
+    shotTarget.set(0.5, portrait ? 0.62 : 0.72, -3.5 * side);
+    shotPos.set(
+      0.5 + (portrait ? 0.9 : 1.75) * side + Math.sin(t * 0.13) * 0.16,
+      0.62 + Math.sin(t * 0.17 + 1) * 0.05,
+      (portrait ? 2.1 : 1.35) * side,
+    );
+    // 내 자리까지는 직선이 아니라 호를 그리며 올라간다
+    sA.setFromVector3(offset.subVectors(shotPos, shotTarget));
+    sB.setFromVector3(offset.subVectors(seat.position, seat.target));
+    sA.radius += (sB.radius - sA.radius) * e;
+    sA.phi += (sB.phi - sA.phi) * e;
+    sA.theta += (sB.theta - sA.theta) * e;
+    camera.position.setFromSpherical(sA);
+    shotTarget.lerp(seat.target, e);
+    camera.position.add(shotTarget);
+    const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+    camera.setViewOffset(w, h, (insets.right / 2) * e, (insets.bottom / 2) * e, w, h);
+    camera.lookAt(shotTarget);
+    camera.updateMatrixWorld();
+
+    sun.intensity = 0.05 + 2.55 * e;
+    scene.environmentIntensity = 0.05 + 0.57 * e;
+    scene.fog.density = 0.075 * (1 - e);
+    rim.intensity = 6.5 * (1 - e);
+    backdrop.copy(NIGHT).lerp(ROOM, e);
+    rim.position.set(-4.5 * side, 6.2, -13 * side);
+    rim.target.position.set(0.5, 0, -2.2 * side);
+
+    const p = dustGeo.attributes.position;
+    for (let i = 0; i < DUST; i++) {
+      const [a, b, c, d] = dustSeed.subarray(i * 4, i * 4 + 4);
+      p.setXYZ(i,
+        0.5 + (a - 0.5) * 7 + Math.sin(t * 0.1 + d * 40) * 0.3,
+        ((b * 3.2 + t * 0.018 * (0.4 + c)) % 3.2) + 0.05,
+        ((c - 0.5) * 6 - 2) * side + Math.cos(t * 0.08 + a * 40) * 0.3);
+    }
+    p.needsUpdate = true;
+    dust.material.opacity = 0.55 * (1 - e);
+
+    if (k < 1) return false;
+    title = false;
+    dust.visible = false;
+    controls.target.copy(seat.target);
+    controls.enabled = true;
+    fit();
+    leaving.resolve();
+    return true;
+  }
+  ticking.add(titleTick);
 
   function layout(next) {
     insets = next.insets;
     const changed = portrait !== next.portrait;
     portrait = next.portrait;
     if (changed) {
+      shadowsDirty = true;
       for (const p of pieces) if (p.place?.startsWith('tray')) p.mesh.position.copy(placeToPosition(p.place));
     }
     fit();
@@ -535,8 +691,10 @@ export async function createScene(canvas) {
   }
 
   return {
-    arrange, raise, standOn, setMarks, pick, layout, controls,
-    setSide(color) { human = color; fit(); },
+    arrange, raise, standOn, topple, setMarks, pick, layout, controls,
+    setSide(color) { human = color; shadowsDirty = true; fit(); },
+    // 시작 화면에서 내 자리로 옮겨 앉는다
+    enter: () => new Promise((resolve) => { leaving = { resolve }; invalidate(); }),
     toggleOverhead() { overhead = !overhead; fit(); return overhead; },
     // 화면 좌표를 구한다 (자동 점검용)
     project(sq) {

@@ -8,16 +8,23 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'%3E%3Cpath fill='%23e8c998' d='M0 0h2v2H0z'/%3E%3Cpath fill='%235b3a29' d='M1 0h1v1H1zM0 1h1v1H0z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/src/style.css">
 </head>
-<body>
+<body class="title">
   <canvas id="board" aria-label="체스판"></canvas>
 
-  <aside id="side">
-    <p id="status" role="status">판을 놓는 중</p>
+  <div id="intro">
+    <p id="loading">불러오는 중</p>
+    <button id="play" hidden>Play</button>
+  </div>
+
+  <div id="result" role="alert"><strong></strong><p></p></div>
+
+  <aside id="side" inert>
+    <p id="status" role="status"></p>
     <div id="promotion" hidden>
-      <button data-piece="q">퀸</button>
-      <button data-piece="r">룩</button>
-      <button data-piece="b">비숍</button>
-      <button data-piece="n">나이트</button>
+      <button data-piece="q">Queen</button>
+      <button data-piece="r">Rook</button>
+      <button data-piece="b">Bishop</button>
+      <button data-piece="n">Knight</button>
     </div>
     <div id="actions">
       <button id="hint" disabled>힌트</button>

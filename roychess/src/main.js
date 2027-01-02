@@ -2,10 +2,10 @@ import { Chess } from 'chess.js';
 import { createScene } from './scene.js';
 import { Engine } from './engine.js';
 import { searchOptions, chooseMove, hintMoves } from './levels.js';
-import { unlockSound } from './sound.js';
+import { unlockSound, swell } from './sound.js';
 
 const $ = (id) => document.getElementById(id);
-const NAMES = { p: '폰', n: '나이트', b: '비숍', r: '룩', q: '퀸', k: '킹' };
+const NAMES = { p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' };
 const SAVE = 'chess-learner';
 
 const canvas = $('board');
@@ -23,8 +23,17 @@ let engineFailed = false;
 let scene;
 let engine;
 
+// 개발 중에만: ?ending=victory, defeat, draw 로 열면 그 결말을 바로 재생한다
+const DEMOS = {
+  victory: { fen: 'r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4', move: { from: 'h5', to: 'f7' } },
+  defeat: { fen: '3r2k1/ppp2ppp/2n5/4p3/N3P3/2P5/PP3PPP/6K1 b - - 0 20', move: { from: 'd8', to: 'd1' } },
+  draw: { fen: '7k/5Q2/8/8/8/2P5/PP3PPP/6K1 w - - 0 40', move: { from: 'f7', to: 'g6' } },
+};
+const demo = import.meta.env.DEV && DEMOS[new URLSearchParams(location.search).get('ending')];
+
 // ---------- 저장 ----------
 function save() {
+  if (demo) return;
   try {
     localStorage.setItem(SAVE, JSON.stringify({ pgn: game.pgn(), human, level }));
   } catch { /* 저장이 막힌 브라우저에서도 게임은 계속된다 */ }
@@ -42,12 +51,12 @@ function load() {
 }
 
 // ---------- 화면 ----------
-function targets() {
+function targets(of = game) {
   const list = [];
-  for (const row of game.board()) for (const p of row) if (p) list.push({ place: p.square, type: p.type, color: p.color });
+  for (const row of of.board()) for (const p of row) if (p) list.push({ place: p.square, type: p.type, color: p.color });
   const count = { w: 0, b: 0 };
   // 승격한 말이 잡히면 실제 판에서처럼 바꿔 놓은 그 말이 나간다
-  for (const m of game.history({ verbose: true })) {
+  for (const m of of.history({ verbose: true })) {
     if (!m.captured) continue;
     const color = m.color === 'w' ? 'b' : 'w';
     list.push({ place: `tray:${color}:${count[color]++}`, type: m.captured, color });
@@ -57,13 +66,17 @@ function targets() {
 
 const myTurn = () => game.turn() === human && !game.isGameOver() && !promoting;
 
+function endingNote() {
+  if (game.isCheckmate()) return 'Checkmate';
+  if (game.isStalemate()) return 'Stalemate';
+  if (game.isThreefoldRepetition()) return 'Threefold repetition';
+  if (game.isInsufficientMaterial()) return 'Insufficient material';
+  return '50-move rule';
+}
+
 function statusText() {
-  if (engineFailed) return '엔진을 불러오지 못했어요.\n새로고침해 주세요.';
-  if (game.isCheckmate()) return game.turn() === human ? '체크메이트.\n졌어요.' : '체크메이트.\n이겼어요.';
-  if (game.isStalemate()) return '스테일메이트.\n비겼어요.';
-  if (game.isThreefoldRepetition()) return '같은 모양 세 번.\n비겼어요.';
-  if (game.isInsufficientMaterial()) return '남은 말로는 끝낼 수 없어요.\n비겼어요.';
-  if (game.isDraw()) return '50수 동안 진전이 없어\n비겼어요.';
+  if (engineFailed) return '상대 AI를 불러오지 못했어요.\n새로고침해 주세요.';
+  if (game.isGameOver()) return endingNote();
   if (promoting) return '무엇으로 바꿀까요?';
   if (!myTurn()) return '상대가 생각 중';
   if (hint?.loading) return '좋은 수를 찾는 중';
@@ -74,7 +87,7 @@ function statusText() {
     return `${piece} ${m.slice(0, 2)} → ${m.slice(2, 4)}${more}`;
   }
   if (target) return '한 번 더 누르면 둬요';
-  return game.inCheck() ? '체크! 내 차례' : '내 차례';
+  return game.inCheck() ? 'Check! 내 차례' : '내 차례';
 }
 
 function refresh() {
@@ -88,7 +101,7 @@ function refresh() {
     captures: moves.filter((m) => m.captured).map((m) => m.to),
     hint: h && { from: h.slice(0, 2), to: h.slice(2, 4) },
     target: target && { from: selected, to: target },
-    check: game.inCheck() ? game.findPiece({ type: 'k', color: game.turn() })[0] : null,
+    check: game.inCheck() ? loserKing() : null,
   });
   $('status').textContent = statusText();
   $('hint').disabled = !myTurn() || Boolean(hint?.loading) || hint?.moves?.length === 1 || engineFailed;
@@ -98,12 +111,29 @@ function refresh() {
   $('promotion').hidden = !promoting;
 }
 
+const loserKing = () => game.findPiece({ type: 'k', color: game.turn() })[0];
+
+async function ending(settled) {
+  const id = turnId;
+  await settled;
+  if (game.isCheckmate()) await scene.topple(loserKing());
+  if (id !== turnId) return;
+  const kind = !game.isCheckmate() ? 'Draw' : game.turn() === human ? 'Defeat' : 'Victory';
+  const result = $('result');
+  result.dataset.kind = kind;
+  result.querySelector('strong').textContent = kind;
+  result.querySelector('p').textContent = endingNote();
+  result.classList.add('show');
+  swell();
+}
+
 // ---------- 진행 ----------
 function reset() {
   turnId++;
   engine.stop();
   selected = target = hint = promoting = null;
   thinking = false;
+  $('result').classList.remove('show');
 }
 
 function play(move) {
@@ -112,7 +142,8 @@ function play(move) {
   save();
   const done = scene.arrange(targets(), { prefer: [m.from, m.to] });
   refresh();
-  if (!game.isGameOver() && game.turn() !== human) reply(done);
+  if (game.isGameOver()) ending(done);
+  else if (game.turn() !== human) reply(done);
 }
 
 async function reply(settled) {
@@ -251,7 +282,8 @@ function layout() {
 }
 
 async function main() {
-  load();
+  if (demo) game.load(demo.fen);
+  else load();
   engine = Engine.inBrowser();
   engine.onerror = () => { engineFailed = true; if (scene) refresh(); };
   scene = await createScene(canvas);
@@ -264,6 +296,7 @@ async function main() {
 
   $('hint').onclick = askHint;
   $('undo').onclick = undo;
+  $('result').onclick = () => $('result').classList.remove('show');
   $('view').onclick = () => scene.toggleOverhead();
   $('view').disabled = $('new').disabled = false;
   $('promotion').onclick = (e) => {
@@ -290,13 +323,38 @@ async function main() {
   layout();
   addEventListener('resize', layout);
   scene.setSide(human);
-  scene.arrange(targets(), { instant: true });
+  scene.arrange(targets(new Chess()), { instant: true });
   refresh();
-  if (!game.isGameOver() && game.turn() !== human) reply();
+  scene.setMarks({});
+
+  const button = $('play');
+  button.hidden = false;
+  button.focus({ focusVisible: false });
+  document.body.classList.add('ready');
+  button.onclick = async () => {
+    button.disabled = true;
+    unlockSound();
+    swell();
+    document.body.classList.add('leaving');
+    const seated = scene.enter();
+    await new Promise((r) => setTimeout(r, 1500));
+    // 두던 판이 있으면 카메라가 올라오는 동안 말들이 그 자리로 간다
+    const settled = scene.arrange(targets());
+    await Promise.all([seated, settled]);
+    $('intro').remove();
+    $('side').inert = false;
+    document.body.classList.remove('title', 'leaving');
+    refresh();
+    canvas.style.pointerEvents = 'auto';
+    if (demo) setTimeout(() => play(demo.move), 900);
+    else if (game.isCheckmate()) scene.topple(loserKing());
+    else if (!game.isGameOver() && game.turn() !== human) reply();
+  };
+  if (demo) setTimeout(() => button.click(), 1500);
   if (import.meta.env.DEV) window.__chess = { game, scene };
 }
 
 main().catch((err) => {
   console.error(err);
-  $('status').textContent = '판을 불러오지 못했어요.\n새로고침해 주세요.';
+  $('loading').textContent = '판을 불러오지 못했어요. 새로고침해 주세요.';
 });

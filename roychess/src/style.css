@@ -1,3 +1,4 @@
+@import "@fontsource/marcellus/latin-400.css";
 @import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 
 * { box-sizing: border-box; margin: 0; }
@@ -12,7 +13,7 @@ body {
   -webkit-user-select: none;
 }
 
-#board { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+#board { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; pointer-events: none; }
 
 #side {
   position: fixed;
@@ -23,6 +24,86 @@ body {
   flex-direction: column;
   gap: 18px;
 }
+#side { transition: opacity .9s .1s; }
+.title #side { opacity: 0; }
+
+/* 시작 화면 */
+#board { opacity: 0; transition: opacity 2.4s ease-out; }
+.ready #board { opacity: 1; }
+#intro {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+#loading { color: #8a7360; }
+.ready #loading { display: none; }
+#play {
+  pointer-events: auto;
+  min-height: 0;
+  padding: 0 .3em;
+  border: 0;
+  background: none;
+  color: #f8e7cb;
+  font: 400 clamp(84px, 9vw, 144px)/1.3 Marcellus, serif;
+  -webkit-text-stroke: .018em currentColor; /* 굵기가 하나뿐인 글꼴이라 획을 살짝 두껍게 */
+  letter-spacing: .06em;
+  text-indent: .06em;
+  text-shadow: 0 0 60px rgb(255 170 84 / .35), 0 4px 26px rgb(0 0 0 / .75);
+  animation: appear 1.8s 1.1s ease-out both, breathe 4.6s 2.9s ease-in-out infinite;
+  transition: letter-spacing .7s cubic-bezier(.2, .7, .2, 1), text-indent .7s cubic-bezier(.2, .7, .2, 1), color .4s, text-shadow .4s;
+}
+#play:hover:not(:disabled), #play:focus-visible, #play:active:not(:disabled) {
+  background: none;
+  outline: none;
+  color: #fff6e4;
+  letter-spacing: .11em;
+  text-indent: .11em;
+  text-shadow: 0 0 80px rgb(255 178 92 / .75), 0 4px 26px rgb(0 0 0 / .75);
+  animation-play-state: running, paused;
+}
+.leaving #play { animation: leave 1s ease-in both; pointer-events: none; }
+@keyframes appear { from { opacity: 0; } }
+@keyframes breathe { 50% { opacity: .72; } }
+@keyframes leave { to { opacity: 0; transform: scale(1.12); } }
+@media (prefers-reduced-motion: reduce) {
+  #play, .leaving #play { animation: none; transition: none; }
+  #board, #side { transition: none; }
+}
+
+/* 끝났을 때 */
+#result {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgb(6 3 2 / .74);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 1.4s, visibility 1.4s;
+  cursor: pointer;
+}
+#result.show { opacity: 1; visibility: visible; }
+#result.show ~ #side #status { visibility: hidden; }
+#result strong {
+  font: 400 clamp(64px, 9vw, 144px)/1.3 Marcellus, serif;
+  -webkit-text-stroke: .018em currentColor;
+  letter-spacing: .06em;
+  text-indent: .06em;
+  color: #f8e7cb;
+  text-shadow: 0 0 60px rgb(255 170 84 / .45);
+}
+#result[data-kind=Defeat] strong { color: #b8503f; text-shadow: 0 0 60px rgb(160 40 24 / .5); }
+#result[data-kind=Draw] strong { color: #cfc3b2; text-shadow: none; }
+#result p { margin-top: .2em; color: #d9c2a2; font: 400 clamp(24px, 2.5vw, 38px)/1.4 Marcellus, serif; letter-spacing: .04em; }
+#result.show strong { animation: settle 3.2s cubic-bezier(.1, .6, .2, 1) both; }
+@keyframes settle { from { letter-spacing: .16em; text-indent: .16em; } }
+@media (prefers-reduced-motion: reduce) { #result.show strong { animation: none; } }
+
 #status { white-space: pre-line; word-break: keep-all; text-shadow: 0 1px 3px #000; }
 
 #actions, #promotion { display: flex; flex-direction: column; gap: 8px; }
