@@ -1,10 +1,11 @@
 extends Node3D
 ## 종탑 꼭대기. 밤, 비, 안개, 젖은 돌.
 ## 색이 있는 빛은 등불 하나뿐이다. (다른 하나는 상대의 증표.)
-## 전부 코드로 짓는다. 파일로 된 그림은 없다.
+## 무대는 전부 코드로 짓는다. (인물과 소리는 받아 온 것이다.)
 
 const BELL_POS := Vector3(0.0, 5.2, 0.0)
 const FOG := Color(0.065, 0.075, 0.095)
+const WIND := Vector3(0.14, -1.0, 0.05)
 
 var bell_pivot: Node3D
 var dogs: Array[Node3D] = []
@@ -17,6 +18,10 @@ var _lightning_in := 0.0
 var _lightning_t := -1.0
 var _stains: Array[Node3D] = []
 var _stain_mat: StandardMaterial3D
+var _rain: CPUParticles3D
+var _rain_near: CPUParticles3D
+var _rain_shader: Shader
+var _gust := 0.0
 
 
 func _ready() -> void:
@@ -40,6 +45,12 @@ func _process(delta: float) -> void:
 	var f := 1.0 + 0.06 * sin(_flicker * 7.3) + 0.04 * sin(_flicker * 13.1 + 1.7) + 0.03 * sin(_flicker * 23.7)
 	_lantern.light_energy = 2.4 * f
 	_lantern_core.emission_energy_multiplier = 3.0 * f
+
+	# 바람이 비를 민다. 천천히 세졌다 잦아든다.
+	_gust += delta
+	var push := Vector3(0.1 * sin(_gust * 0.31) + 0.05 * sin(_gust * 0.83 + 1.0), 0.0, 0.07 * sin(_gust * 0.23 + 2.0))
+	_rain.direction = WIND + push
+	_rain_near.direction = WIND + push
 
 	# 번개가 칠 때만 모든 것이 선명해진다.
 	_lightning_in -= delta
@@ -339,60 +350,164 @@ func _build_city() -> void:
 
 
 func _build_rain() -> void:
-	var streak_mat := StandardMaterial3D.new()
-	streak_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	streak_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	streak_mat.albedo_color = Color(0.62, 0.68, 0.78, 0.15)
-	streak_mat.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
-	streak_mat.billboard_keep_scale = true
-	# 눈앞을 스치는 빗줄기는 굵은 막대로 보인다. 가까우면 흐려진다.
-	streak_mat.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA
-	streak_mat.distance_fade_min_distance = 1.5
-	streak_mat.distance_fade_max_distance = 5.0
-	var streak := QuadMesh.new()
-	streak.size = Vector2(0.008, 0.5)
-	streak.material = streak_mat
+	# 비는 스스로 빛나지 않는다. 받은 빛만큼만 보인다: 등불 곁에서는 주황빛, 번개가 치면 온 하늘이 드러난다.
+	var streak_tex := _streak_texture()
+	# 멀리까지 촘촘히 내리는 가는 비.
+	_rain = _rain_layer(1700, Vector2(0.012, 0.8), streak_tex, Color(0.72, 0.78, 0.9, 0.42), 16.0, 20.0, Vector2(0.55, 1.35))
+	# 눈앞을 스치는 굵은 줄기. 드물고, 빠르고, 길다.
+	_rain_near = _rain_layer(110, Vector2(0.022, 1.5), streak_tex, Color(0.72, 0.78, 0.9, 0.2), 24.0, 28.0, Vector2(0.8, 1.2))
 
-	var rain := CPUParticles3D.new()
-	rain.mesh = streak
-	rain.amount = 700
-	rain.lifetime = 0.62
-	rain.preprocess = 1.0
-	rain.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	rain.emission_box_extents = Vector3(11.0, 0.2, 11.0)
-	rain.position = Vector3(0.0, 9.5, 0.0)
-	rain.direction = Vector3(0.12, -1.0, 0.05)
-	rain.spread = 2.0
-	rain.gravity = Vector3.ZERO
-	rain.initial_velocity_min = 15.0
-	rain.initial_velocity_max = 17.0
-	add_child(rain)
+	# 젖은 바닥에 번지는 동그라미.
+	var ring := PlaneMesh.new()
+	ring.size = Vector2(1.0, 1.0)
+	ring.material = _rain_material(_ring_texture(), Color(0.8, 0.86, 0.96, 0.3), 0.0)
+	var ripples := CPUParticles3D.new()
+	ripples.mesh = ring
+	ripples.amount = 340
+	ripples.lifetime = 0.42
+	ripples.preprocess = 0.5
+	ripples.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+	ripples.emission_ring_axis = Vector3.UP
+	ripples.emission_ring_radius = 6.1
+	ripples.emission_ring_inner_radius = 0.0
+	ripples.emission_ring_height = 0.0
+	ripples.position = Vector3(0.0, 0.012, 0.0)
+	ripples.gravity = Vector3.ZERO
+	ripples.initial_velocity_min = 0.0
+	ripples.initial_velocity_max = 0.0
+	ripples.scale_amount_min = 0.09
+	ripples.scale_amount_max = 0.21
+	var grow := Curve.new()
+	grow.add_point(Vector2(0.0, 0.12))
+	grow.add_point(Vector2(0.35, 0.7))
+	grow.add_point(Vector2(1.0, 1.0))
+	ripples.scale_amount_curve = grow
+	var fade := Gradient.new()
+	fade.set_color(0, Color(1, 1, 1, 1))
+	fade.set_color(1, Color(1, 1, 1, 0))
+	ripples.color_ramp = fade
+	add_child(ripples)
 
-	# 바닥에 튀는 빗방울.
+	# 튀어 오르는 물방울.
 	var drop_mat := StandardMaterial3D.new()
 	drop_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	drop_mat.albedo_color = Color(0.6, 0.66, 0.76, 0.3)
+	drop_mat.albedo_color = Color(0.6, 0.66, 0.76, 0.22)
 	drop_mat.albedo_texture = soft_dot()
 	drop_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	drop_mat.billboard_keep_scale = true
 	var drop := QuadMesh.new()
-	drop.size = Vector2(0.035, 0.035)
+	drop.size = Vector2(0.026, 0.026)
 	drop.material = drop_mat
 	var splash := CPUParticles3D.new()
 	splash.mesh = drop
-	splash.amount = 160
-	splash.lifetime = 0.22
+	splash.amount = 220
+	splash.lifetime = 0.2
 	splash.preprocess = 0.5
-	splash.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	splash.emission_box_extents = Vector3(6.0, 0.0, 6.0)
+	splash.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+	splash.emission_ring_axis = Vector3.UP
+	splash.emission_ring_radius = 6.1
+	splash.emission_ring_inner_radius = 0.0
+	splash.emission_ring_height = 0.0
 	splash.position = Vector3(0.0, 0.03, 0.0)
 	splash.direction = Vector3.UP
-	splash.spread = 50.0
+	splash.spread = 55.0
 	splash.gravity = Vector3(0.0, -9.0, 0.0)
-	splash.initial_velocity_min = 0.6
-	splash.initial_velocity_max = 1.4
+	splash.initial_velocity_min = 0.5
+	splash.initial_velocity_max = 1.3
 	add_child(splash)
+
+
+## 빗줄기 한 겹. 줄기는 떨어지는 쪽으로 눕는다.
+func _rain_layer(amount: int, size: Vector2, tex: Texture2D, tint: Color, slow: float, fast: float, sizes: Vector2) -> CPUParticles3D:
+	var mat := _rain_material(tex, tint, 1.0)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# 어느 쪽에서 봐도 보이게 두 장을 엇갈려 세운다.
+	for across in [Vector3.RIGHT, Vector3.BACK]:
+		var hx: Vector3 = across * size.x * 0.5
+		var hy := Vector3.UP * size.y * 0.5
+		var corners := [[-hx - hy, Vector2(0, 1)], [hx - hy, Vector2(1, 1)], [hx + hy, Vector2(1, 0)], [-hx + hy, Vector2(0, 0)]]
+		for i in [0, 1, 2, 0, 2, 3]:
+			st.set_uv(corners[i][1])
+			st.add_vertex(corners[i][0])
+	st.set_material(mat)
+	var rain := CPUParticles3D.new()
+	rain.mesh = st.commit()
+	rain.amount = amount
+	rain.lifetime = 11.0 / slow
+	rain.preprocess = 1.0
+	rain.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	rain.emission_box_extents = Vector3(12.0, 0.3, 12.0)
+	rain.position = Vector3(0.0, 9.5, 0.0)
+	rain.direction = WIND
+	rain.spread = 1.5
+	rain.gravity = Vector3.ZERO
+	rain.initial_velocity_min = slow
+	rain.initial_velocity_max = fast
+	rain.scale_amount_min = sizes.x
+	rain.scale_amount_max = sizes.y
+	rain.set_particle_flag(CPUParticles3D.PARTICLE_FLAG_ALIGN_Y_TO_VELOCITY, true)
+	rain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(rain)
+	return rain
+
+
+## 비와 물의 재질. 면이 어디를 보든 받은 빛을 그대로 돌려준다. 눈앞에서는 흐려진다.
+func _rain_material(tex: Texture2D, tint: Color, near_fade: float) -> ShaderMaterial:
+	if _rain_shader == null:
+		_rain_shader = Shader.new()
+		_rain_shader.code = """
+shader_type spatial;
+render_mode blend_mix, cull_disabled, depth_draw_never, specular_disabled, shadows_disabled;
+uniform sampler2D mask : repeat_disable, filter_linear;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float near_fade = 0.0;
+varying float fade;
+void vertex() {
+	fade = COLOR.a;
+}
+void fragment() {
+	float a = texture(mask, UV).a * tint.a * fade;
+	float depth = -VERTEX.z;
+	a *= mix(1.0, smoothstep(1.2, 4.5, depth), near_fade);
+	ALBEDO = tint.rgb;
+	ALPHA = a;
+}
+void light() {
+	DIFFUSE_LIGHT += LIGHT_COLOR * ATTENUATION * 0.17;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _rain_shader
+	mat.set_shader_parameter("mask", tex)
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("near_fade", near_fade)
+	return mat
+
+
+## 빗줄기 한 가닥: 머리가 밝고 꼬리로 갈수록 스러진다. 가장자리는 흐리다.
+func _streak_texture() -> ImageTexture:
+	var img := Image.create(8, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		var v := (y + 0.5) / 64.0          # 0이 머리(아래)
+		var along := smoothstep(0.0, 0.04, v) * pow(1.0 - v, 1.7)
+		for x in 8:
+			var u := absf((x + 0.5) / 8.0 - 0.5) * 2.0
+			var across := pow(maxf(1.0 - u, 0.0), 1.3)
+			img.set_pixel(x, y, Color(1, 1, 1, along * across))
+	return ImageTexture.create_from_image(img)
+
+
+## 번지는 물 동그라미: 가는 테 하나.
+func _ring_texture() -> ImageTexture:
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 64:
+			var r := Vector2(x + 0.5 - 32.0, y + 0.5 - 32.0).length() / 32.0
+			var a := smoothstep(0.62, 0.84, r) * (1.0 - smoothstep(0.86, 0.98, r))
+			img.set_pixel(x, y, Color(1, 1, 1, a))
+	return ImageTexture.create_from_image(img)
 
 
 ## 둥글고 가장자리가 흐린 점. 알갱이는 네모가 아니다.
@@ -442,22 +557,28 @@ func _build_dogs() -> void:
 		dogs.append(dog)
 
 
-## 피는 바닥에 남는다. 밤이 끝날 때까지.
+## 피는 바닥에 남는다. 밤이 끝날 때까지. 가까이엔 고이고, 멀리는 잘게 흩뿌려진다.
 func stain(at: Vector3, dir: Vector3, amount: int) -> void:
-	for i in amount:
+	var side := dir.cross(Vector3.UP)
+	for i in amount * 3:
+		var big := i < amount
 		var m := MeshInstance3D.new()
 		var q := CylinderMesh.new()
-		var r := randf_range(0.05, 0.2)
+		var r := randf_range(0.06, 0.2) if big else randf_range(0.012, 0.05)
 		q.top_radius = r
 		q.bottom_radius = r
 		q.height = 0.004
-		q.radial_segments = 9
+		q.radial_segments = 9 if big else 6
 		m.mesh = q
 		m.material_override = _stain_mat
-		var spread := dir * randf_range(0.3, 1.6) + Vector3(randf_range(-0.4, 0.4), 0.0, randf_range(-0.4, 0.4))
-		m.position = Vector3(at.x + spread.x, 0.006 + 0.001 * i, at.z + spread.z)
-		m.scale = Vector3(1.0, 1.0, randf_range(1.0, 2.2))
+		var far := randf_range(0.2, 1.5) if big else randf_range(0.6, 3.2)
+		var wide := randf_range(-0.35, 0.35) * (1.0 + far * 0.35)
+		var spot := at + dir * far + side * wide
+		m.position = Vector3(spot.x, 0.006 + 0.0004 * (_stains.size() % 40), spot.z)
+		# 날아온 쪽으로 길게 늘어진다.
+		m.scale = Vector3(1.0, 1.0, randf_range(1.0, 2.0) if big else randf_range(1.6, 4.0))
 		m.rotation.y = atan2(dir.x, dir.z)
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(m)
 		_stains.append(m)
 

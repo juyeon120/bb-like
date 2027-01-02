@@ -99,5 +99,5 @@ func reset() -> void:
 
 
 func debug_text() -> String:
-	var names := ["", "적", "낯익음", "놀이"]
-	return "밤 %d · 믿음 %.1f · 앎 %d · 단계 %s%s" % [nights, trust, knowing, names[stage()], " · 배신 %d" % betrayal_nights if betrayal_nights > 0 else ""]
+	var names := ["", "enemy", "familiar", "play"]
+	return "night %d · trust %.1f · knowing %d · stage %s%s" % [nights, trust, knowing, names[stage()], " · betrayed %d" % betrayal_nights if betrayal_nights > 0 else ""]

@@ -8,7 +8,7 @@ const F = preload("res://fighter.gd")
 signal mood(kind: String)
 
 enum T { RUSH, WAIT, FEINT }
-const NAMES := ["서두름", "기다림", "속임"]
+const NAMES := ["Rush", "Wait", "Feint"]
 # 서두름: 달아오른 빨강 / 기다림: 꺼지지 않는 잉걸불의 주황 / 속임: 의뭉스러운 보라
 # 버릇마다 칼이 변한다. 서두름: 가시가 돋는다 / 기다림: 길고 두꺼워진다 / 속임: 칼끝이 휜다
 const WEAPONS := [F.Weapon.SPIKED, F.Weapon.LONG, F.Weapon.HOOKED]
@@ -41,6 +41,16 @@ var _probe_in := 0.0
 var _seen_my_state := -1
 var _surge := 0.0            # 갑자기 확 들어오는 시간. 버릇과 상관없이 몰아친다.
 var _landed := false         # 이번에 붙어서 벤 적이 있다
+
+# 발. 거리를 자로 잰 듯 맞추지 않는다. 서 있다가, 마음먹고 옮긴다.
+enum Press { NONE, HOLD, GIVE, CIRCLE }
+var _seen_d := 5.0           # 그가 보고 있는 거리. 실제보다 한 박자 늦다.
+var _press: int = Press.NONE # 내가 밀고 들어올 때 그가 고른 대응
+var _press_t := 0.0
+var _closing := false        # 벌어진 거리를 좁히러 걸어 들어오는 중
+var _pace := 0.4             # 도는 걸음의 빠르기. 0이면 서 있다.
+var _pace_in := 0.0
+var _retreat := false        # 붙었다 빠지는 중: 틈이 나면 크게 물러선다
 
 var _switch_in := 0.0
 var _tell_in := 0.0
@@ -83,6 +93,11 @@ func start() -> void:
 	_seen_my_state = -1
 	_surge = 0.0
 	_landed = false
+	_seen_d = me.flat_dist()
+	_press = Press.NONE
+	_press_t = 0.0
+	_closing = false
+	_retreat = false
 	if randf() < 0.2:
 		# 인사도 없이 들어온다.
 		_settle(randf_range(0.3, 0.9))
@@ -95,9 +110,13 @@ func start() -> void:
 	_hold = holds[stage]
 
 
-## 물러나서 다시 잰다.
-func _settle(seconds: float) -> void:
+## 물러나서 다시 잰다. 붙어 있다가 빠지는 거라면, 걸어 나가지 않고 한 번에 물러선다.
+func _settle(seconds: float, withdraw := false) -> void:
 	_calm = seconds
+	_retreat = withdraw
+	if withdraw:
+		_press = Press.GIVE
+		_press_t = 1.4
 	_surge = 0.0
 	_circle = 1.0 if randf() < 0.5 else -1.0
 	_probe_in = randf_range(1.0, 2.0)
@@ -116,19 +135,85 @@ func _watch_self() -> void:
 		_burst -= 1
 		if _burst <= 0:
 			# 빠진다. 벴으면 웃는다.
-			_settle(rest[temperament] + randf_range(0.0, 2.5))
+			_settle(rest[temperament] + randf_range(0.0, 2.5), true)
 			if _landed:
 				mood.emit("laugh")
 			_landed = false
 	elif s in [F.State.HURT, F.State.STAGGER]:
-		_settle(rest[temperament] + randf_range(0.5, 1.5))
+		_settle(rest[temperament] + randf_range(0.5, 1.5), true)
 
 
-## 재는 동안: 사거리 밖에서 천천히 돈다. 가끔 반 발 들어왔다 나가고, 칼끝으로 건드려 본다.
+## 재는 동안: 사거리 밖에 선다. 발을 붙이고 있다가, 필요할 때만 옮긴다.
+## 내가 밀고 들어가면 미끄러지듯 물러나지 않는다: 버티거나, 한 발 빼거나, 옆으로 돌아 나간다.
 func _measure(delta: float) -> void:
 	var d: float = me.flat_dist()
 	var want: float = foe.reach + 0.8
-	me.move_input = Vector2(_circle * 0.45, clampf((d - want) * 1.5, -0.7, 0.7))
+	if _retreat and me.can_act():
+		_retreat = false
+		if d < foe.reach + 0.3:
+			me.act(F.Act.BACKSTEP)
+			return
+	# 보는 데에도 시간이 걸린다.
+	_seen_d = lerpf(_seen_d, d, 1.0 - exp(-5.0 * delta))
+	var err := _seen_d - want
+
+	# 도는 걸음: 걷다가, 서다가.
+	_pace_in -= delta
+	if _pace_in <= 0.0:
+		_pace_in = randf_range(1.2, 3.2)
+		var paces: Array[float] = [0.0, 0.0, 0.3, 0.45, 0.55]
+		_pace = paces[randi() % paces.size()]
+	var side := _circle * _pace
+	var forward := 0.0
+
+	_press_t -= delta
+	if err > 0.55:
+		_closing = true
+	if _closing:
+		# 멀어졌다. 걸어 들어간다. 다 왔으면 선다.
+		forward = 0.6
+		if err < 0.1:
+			_closing = false
+	elif err < -0.45:
+		if _press == Press.NONE or _press_t <= 0.0:
+			# 밀고 들어온다. 어떻게 받을지 한 번 정하고, 한동안 그대로 간다.
+			var hold_p: Array[float] = [0.35, 0.5, 0.15]
+			var give_p: Array[float] = [0.2, 0.25, 0.3]
+			var r := randf()
+			if r < hold_p[temperament]:
+				_press = Press.HOLD
+			elif r < hold_p[temperament] + give_p[temperament]:
+				_press = Press.GIVE
+				_step_back_in = randf_range(0.05, 0.2)
+			else:
+				_press = Press.CIRCLE
+				if randf() < 0.5:
+					_circle = -_circle
+			_press_t = randf_range(0.9, 1.6)
+		match _press:
+			Press.HOLD:
+				# 버틴다. 칼이 닿는 데까지 들어오면 받아친다.
+				side = 0.0
+				if d < me.reach - 0.15 and me.can_act():
+					if randf() < 0.5:
+						_press = Press.NONE
+						_charge()
+						return
+					# 받아치지 않을 거면 한 발 빼고 다시 잰다.
+					_press = Press.GIVE
+					_press_t = randf_range(0.8, 1.4)
+					_step_back_in = 0.0
+			Press.GIVE:
+				# 한 발 뺀다. 걸음은 느리다.
+				forward = -0.5
+			Press.CIRCLE:
+				# 옆으로 돌아 나간다.
+				side = _circle * 0.95
+				forward = -0.25
+	else:
+		_press = Press.NONE
+	me.move_input = Vector2(side, forward)
+
 	if _step_back_in >= 0.0:
 		_step_back_in -= delta
 		if _step_back_in < 0.0:
@@ -145,16 +230,16 @@ func _measure(delta: float) -> void:
 		return
 	if randf() < 0.3:
 		mood.emit("measure")
-	var r := randf()
-	if r < 0.35:
+	var r2 := randf()
+	if r2 < 0.35:
 		# 들어오는 척, 나간다.
 		if me.act(F.Act.STEP, Vector2(0.0, 1.0)):
 			_step_back_in = randf_range(0.15, 0.3)
-	elif r < 0.55:
+	elif r2 < 0.55:
 		me.act(F.Act.STEP, Vector2(_circle, 0.0))
-	elif r < 0.7:
+	elif r2 < 0.7:
 		_circle = -_circle
-	elif r < 0.85 and temperament == T.FEINT and d < me.reach + 0.6:
+	elif r2 < 0.85 and temperament == T.FEINT and d < me.reach + 0.6:
 		# 속임: 멀리서 칼을 들었다 거둔다. 내가 움찔하는지 본다.
 		if me.act(F.Act.ATTACK):
 			_own_cancel = randf_range(0.08, F.CANCEL_WINDOW - 0.03)
@@ -206,7 +291,14 @@ func _lowering(delta: float) -> bool:
 		return false
 	var d: float = me.flat_dist()
 	var strafe := 0.35 if stage >= 3 else 0.0   # 놀이: 둘이 원을 그리며 걷는다
-	me.move_input = Vector2(strafe, clampf((d - 3.2) * 1.0, -1.0, 1.0))
+	# 칼을 내린 사이: 다가와도 굳이 물러서지 않는다. 너무 멀어지면 몇 걸음 따라온다.
+	var gap := d - 3.2
+	var forward := 0.0
+	if gap > 0.8:
+		forward = clampf(gap * 0.6, 0.0, 0.7)
+	elif d < 1.6:
+		forward = -0.4
+	me.move_input = Vector2(strafe, forward)
 	return true
 
 
@@ -226,6 +318,9 @@ func _process(delta: float) -> void:
 		return
 	if me.is_dead() or foe.is_dead():
 		me.move_input = Vector2.ZERO
+		return
+	# 맞는 순간의 멈춤. 머리도 멈춘다.
+	if me.freeze > 0.0:
 		return
 	if _hold > 0.0:
 		_hold -= delta
@@ -330,7 +425,7 @@ func _on_foe_state(s: int) -> void:
 		# 벴다. 대개는 물러나서 일어서길 기다린다. 가끔은 놓아주지 않는다.
 		_landed = true
 		if randf() < 0.75:
-			_settle(randf_range(2.0, 4.0))
+			_settle(randf_range(2.0, 4.0), true)
 			mood.emit("laugh")
 			_landed = false
 	elif s in [F.State.RECOVER, F.State.PARRY_RECOVER, F.State.STAGGER]:
@@ -351,9 +446,9 @@ func _do_reaction() -> void:
 	if _foe_cancelled:
 		var see_through: Array[float] = [0.05, 0.7, 0.4]
 		if randf() < see_through[temperament]:
-			last_read = "간파했다"
+			last_read = "saw through it"
 			return
-		last_read = "속았다"
+		last_read = "fooled"
 	me.act(_reaction_act, _reaction_dir)
 
 
@@ -427,7 +522,13 @@ func _steer(delta: float) -> void:
 	# 적일 때 칼을 내리는 건 죽는 법이다.
 	if (stage == 1 and foe_lowered) or _surge > 0.0:
 		want = me.reach - 0.5
-	var forward := clampf((d - want) * 2.0, -1.0, 1.0)
+	# 붙어서 싸울 때도 자로 잰 듯 맞추지 않는다. 조금 가깝거나 먼 건 그냥 둔다.
+	var err := d - want
+	var forward := 0.0
+	if err > 0.2:
+		forward = clampf(err * 2.0, 0.0, 1.0)
+	elif err < -0.35:
+		forward = clampf(err * 1.2, -0.6, 0.0)
 	_strafe_in -= delta
 	if _strafe_in <= 0.0:
 		var amount: Array[float] = [0.15, 0.0, 0.6]
@@ -483,7 +584,7 @@ func debug_text() -> String:
 	if pending != -1:
 		s += " → " + NAMES[pending] + " (%.1f)" % _tell_in
 	if _calm > 0.0:
-		s += " · 재는 중 %.1f" % _calm
+		s += " · measuring %.1f" % _calm
 	elif _surge > 0.0:
-		s += " · 들어온다"
+		s += " · charging"
 	return s
